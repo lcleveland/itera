@@ -231,8 +231,30 @@ in
                 "privacyIndicator"
                 "idleInhibitor"
                 "clipboard"
-                "cpuUsage"
-                "memUsage"
+                # DMS 49 merged the cpuUsage/memUsage widgets into `sysmon`; this is
+                # the shape its own v48→v49 migration writes for them.
+                {
+                  id = "sysmon";
+                  enabled = true;
+                  popout = "processes";
+                  metrics = [
+                    {
+                      device = "cpu";
+                      vals = [ "usage" ];
+                    }
+                  ];
+                }
+                {
+                  id = "sysmon";
+                  enabled = true;
+                  popout = "processes";
+                  metrics = [
+                    {
+                      device = "memory";
+                      vals = [ "used" ];
+                    }
+                  ];
+                }
                 "ipIndicator"
                 "iteraUpdate"
                 "notificationButton"
