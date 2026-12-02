@@ -44,11 +44,7 @@ let
   ollamaPackage =
     {
       cpu = pkgs.ollama;
-      # ollama 0.40.18's llama.cpp includes nvml.h; nixpkgs 5f51998ffc adds
-      # cuda_nvml_dev. shortcut: drop this override once that commit is in nixos-unstable.
-      cuda = pkgs.ollama-cuda.overrideAttrs (old: {
-        buildInputs = old.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
-      });
+      cuda = pkgs.ollama-cuda;
       rocm = pkgs.ollama-rocm;
       vulkan = pkgs.ollama-vulkan;
     }
