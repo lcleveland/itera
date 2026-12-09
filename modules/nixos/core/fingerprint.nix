@@ -43,6 +43,12 @@
 # is no shutdown window to race. The reader itself is only claimed for the
 # duration of a verify, so the cost is one idle process.
 #
+# Why fprintd is restarted on resume. The lock screen keeps a verify running, so
+# closing the lid usually suspends mid-verify. libfprint then fails it with
+# "Cannot run while suspended" and cannot close the device ("still busy with
+# another operation"); after resume fprintd never answers again and the reader is
+# dead until reboot. A restart after resume reopens the device cleanly.
+#
 # Enrollment is a one-time manual step per user (fprintd has no declarative print
 # store): run `fprintd-enroll`. Enrolled prints live in /var/lib/fprint, which
 # itera's impermanence layer persists (gated on this battery) so they survive the
@@ -144,6 +150,9 @@ in
         ""
         "${config.services.fprintd.package}/libexec/fprintd --no-timeout"
       ];
+
+      # Reset the reader left wedged by a suspend mid-verify (see header).
+      powerManagement.resumeCommands = "${config.systemd.package}/bin/systemctl try-restart fprintd.service";
     })
 
     # Tell the DMS lock screen to offer fingerprint unlock. DMS's settings are a

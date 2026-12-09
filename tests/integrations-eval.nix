@@ -538,6 +538,9 @@ let
     "fprintd runs with --no-timeout" = lib.any (
       c: lib.hasSuffix "/libexec/fprintd --no-timeout" c
     ) base.systemd.services.fprintd.serviceConfig.ExecStart;
+    # Suspending mid-verify wedges the reader until fprintd restarts.
+    "fprintd is restarted on resume" =
+      lib.hasInfix "try-restart fprintd.service" base.powerManagement.resumeCommands;
     # Opting out of the battery leaves the packaged unit untouched.
     "fprintd ExecStart is not overridden when off" =
       !(fingerprintOff.systemd.services ? fprintd)
