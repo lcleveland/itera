@@ -175,9 +175,10 @@ in
           # alone ships it on; `mkDefault` lets a consumer re-pin `src` or drop it.
           # Per-user opt-out:
           #   itera.users.<name>.programs.dankMaterialShell.plugins.ipIndicator.enable = false;
-          # Tracked as the `dms-ipindicator` flake input (source-only), so bumping
-          # it is `nix flake update dms-ipindicator` — no rev/hash in this file.
-          plugins.ipIndicator.src = mkDefault iteraInputs.dms-ipindicator;
+          # Tracked as the `dms-ipindicator` flake input (source-only: the
+          # hthienloc/dms-plugins monorepo, since the standalone repo was deleted
+          # in 2026-12), so bumping it is `nix flake update dms-ipindicator`.
+          plugins.ipIndicator.src = mkDefault "${iteraInputs.dms-ipindicator}/ipIndicator";
 
           # Layout chooser: a `#layout` launcher plugin (SUPER+CTRL+n) that sets
           # the focused tag's mango layout by name. The attribute name must match

@@ -83,11 +83,12 @@
 
     # DMS IP Indicator plugin: a dank-bar widget (public IP / ISP / location)
     # shipped as a default-on plugin of `itera.desktop.dankMaterialShell`.
+    # Lives in the hthienloc/dms-plugins monorepo (ipIndicator/ subdir).
     # Source-only (`flake = false`) — it's just QML, so there is no nixpkgs input
     # to follow; the revision lives in `flake.lock` and `nix flake update
     # dms-ipindicator` bumps it (no manual hash).
     dms-ipindicator = {
-      url = "github:hthienloc/dms-ipIndicator";
+      url = "github:hthienloc/dms-plugins";
       flake = false;
     };
 
