@@ -64,6 +64,19 @@ let
     }
   ];
 
+  # ── AI: vLLM (needs the nvidia battery + container toolkit) ─────────────
+  vllm = mkConfig [
+    {
+      itera.nvidia.enable = true;
+      itera.ai.vllm = {
+        enable = true;
+        models = [ "Qwen/Qwen3-8B" ];
+      };
+    }
+  ];
+  vllmNoGpu = mkConfig [ { itera.ai.vllm.enable = true; } ];
+  failedAssertions = c: map (a: a.message) (lib.filter (a: !a.assertion) c.assertions);
+
   # ── AI: Claude Code CLI (opt-in, independent of ollama) ───────────────────
   claude = mkConfig [ { itera.ai.claude.enable = true; } ];
 
@@ -116,6 +129,17 @@ let
     "ai warns on CUDA without nvidia" = lib.any (
       w: lib.hasInfix "fall back to CPU" w
     ) aiCudaNoGpu.warnings;
+    # vLLM: an on-demand template unit (never at boot), its helper on PATH, the
+    # polkit toggle, and a hard requirement on the GPU.
+    "vllm off by default" = !((mkConfig [ ]).systemd.services ? "vllm@");
+    "vllm adds the template unit" = vllm.systemd.services ? "vllm@";
+    "vllm unit is not wanted at boot" = vllm.systemd.services."vllm@".wantedBy == [ ];
+    "vllm enables podman" = vllm.virtualisation.podman.enable;
+    "vllm helper on PATH" = hasPkgName "itera-vllm" vllm.environment.systemPackages;
+    "vllm polkit rule" = lib.hasInfix "vllm@" vllm.security.polkit.extraConfig;
+    "vllm asserts a GPU" = lib.any (lib.hasInfix "itera.ai.vllm needs") (failedAssertions vllmNoGpu);
+    "vllm with GPU passes its assertion" =
+      !(lib.any (lib.hasInfix "itera.ai.vllm") (failedAssertions vllm));
     # Claude Code CLI is opt-in: absent by default, on the system PATH once enabled.
     "claude cli off by default" = !(hasPkgName "claude-code" (mkConfig [ ]).environment.systemPackages);
     "claude cli installed when opted in" = hasPkgName "claude-code" claude.environment.systemPackages;

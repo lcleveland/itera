@@ -258,6 +258,8 @@ in
                 }
                 "ipIndicator"
                 "iteraUpdate"
+                # The vLLM toggle (itera.ai.vllm); a dangling id when vLLM is off.
+                "iteraVllm"
                 "notificationButton"
                 "battery"
                 "controlCenterButton"

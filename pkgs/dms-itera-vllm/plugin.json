@@ -1,0 +1,12 @@
+{
+  "id": "iteraVllm",
+  "name": "itera vLLM",
+  "description": "Start, switch and stop the on-demand vLLM server",
+  "version": "1.0.0",
+  "author": "itera",
+  "icon": "neurology",
+  "type": "widget",
+  "capabilities": ["dankbar-widget"],
+  "component": "./IteraVllm.qml",
+  "permissions": ["settings_read", "process"]
+}

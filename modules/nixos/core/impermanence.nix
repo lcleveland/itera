@@ -377,6 +377,12 @@ in
         # both the itera.ai battery and a bare services.<name>.enable.
         ++ lib.optional config.services.ollama.enable "/var/lib/private/ollama"
         ++ lib.optional config.services.open-webui.enable "/var/lib/private/open-webui"
+        # vLLM's Hugging Face download cache and the podman image store its
+        # ~10 GB container lives in; re-downloading both every boot is not an option.
+        ++ lib.optionals config.itera.ai.vllm.enable [
+          "/var/lib/vllm"
+          "/var/lib/containers"
+        ]
         ++ cfg.directories;
       files = persistedFiles;
       # Curated per-user home persistence (when homes.enable) merged with any
