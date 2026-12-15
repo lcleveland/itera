@@ -143,20 +143,28 @@ let
           | xargs -0r readlink -fz -- | sort -zu | xargs -0r stat -c %s -- 2>/dev/null \
           | awk '{ s += $1 } END { print s + 0 }'
       }
+      # One unit per systemctl call: polkit denies a batched request (several
+      # units, or a glob matching several), which the per-unit rule cannot match.
+      stop_units() {
+        local u
+        while read -r u _; do
+          systemctl stop "$u"
+          systemctl reset-failed "$u" 2>/dev/null || true
+        done < <(systemctl list-units "$1" --all --plain --no-legend --no-pager)
+      }
       configured=${lib.escapeShellArg (builtins.toJSON cfg.vllm.models)}
       usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | cancel ORG/NAME | delete ORG/NAME | start ORG/NAME | stop]"
       case ''${1:-status} in
         start)
           id=''${2:?$usage}
-          systemctl stop 'vllm@*.service'
-          # A failed earlier model would otherwise keep winning `status`.
-          systemctl reset-failed 'vllm@*.service' || true
+          # Also clears a failed earlier model, which would keep winning `status`.
+          stop_units 'vllm@*.service'
           systemctl start --no-block "vllm@$(systemd-escape "$id").service"
           ;;
         stop)
-          systemctl stop 'vllm@*.service'
-          # podman exits non-zero when stopped; a stop you asked for is not a failure.
-          systemctl reset-failed 'vllm@*.service' || true
+          # Resets too: podman exits non-zero when stopped, which is not a failure.
+          stop_units 'vllm@*.service'
+
           ;;
         download)
           id=''${2:?$usage}
@@ -168,8 +176,8 @@ let
           id=''${2:?$usage}
           inst=$(systemd-escape "$id")
           # Never delete under a running download or server.
-          systemctl stop "vllm-download@$inst.service" "vllm@$inst.service"
-          systemctl reset-failed "vllm-download@$inst.service" "vllm@$inst.service" 2>/dev/null || true
+          stop_units "vllm-download@$inst.service"
+          stop_units "vllm@$inst.service"
           systemctl start "vllm-delete@$inst.service"
           ;;
         cancel)

@@ -147,9 +147,11 @@ PluginComponent {
             root.error = "";
             root.vllmState = data.state ?? "inactive";
             root.model = data.model ?? "";
-            root.models = data.models ?? [];
-            root.downloads = data.downloads ?? [];
-            root.sizes = data.sizes ?? {};
+            // Assign only on change: a new array rebuilds the Repeater rows,
+            // which drops their hover state on every 2 s poll.
+            root.setIfChanged("models", data.models ?? []);
+            root.setIfChanged("downloads", data.downloads ?? []);
+            root.setIfChanged("sizes", data.sizes ?? {});
         }
     }
 
@@ -232,7 +234,10 @@ PluginComponent {
         property bool highlighted: false
         property bool clickable: true
         property bool deletable: false
-        property bool armed: false
+        // Kept on root by key, not on the row: the rows can be rebuilt between
+        // the two clicks.
+        property string armKey: title
+        readonly property bool armed: root.armedKey !== "" && root.armedKey === armKey
         signal clicked
         signal deleteRequested
 
@@ -310,19 +315,27 @@ PluginComponent {
             cursorShape: Qt.PointingHandCursor
             onClicked: {
                 if (rowRect.armed) {
-                    rowRect.armed = false;
+                    root.armedKey = "";
                     rowRect.deleteRequested();
                 } else {
-                    rowRect.armed = true;
+                    root.armedKey = rowRect.armKey;
                 }
             }
         }
+    }
 
-        Timer {
-            running: rowRect.armed
-            interval: 4000
-            onTriggered: rowRect.armed = false
-        }
+    // Which row's trash button is waiting for its confirming click; clears after 4 s.
+    property string armedKey: ""
+
+    Timer {
+        running: root.armedKey !== ""
+        interval: 4000
+        onTriggered: root.armedKey = ""
+    }
+
+    function setIfChanged(name, value) {
+        if (JSON.stringify(root[name]) !== JSON.stringify(value))
+            root[name] = value;
     }
 
     popoutContent: Component {
