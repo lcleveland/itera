@@ -165,6 +165,13 @@ let
 
   barConfigs = cfg.itera.programs.dankMaterialShell.settings.barConfigs;
 
+  # A host adding its own widget: definitions of the bar lists merge with itera's.
+  cfgExtraWidget = mkConfig [
+    { itera.desktop.dankMaterialShell.bar.rightWidgets = lib.mkBefore [ "hostWidget" ]; }
+  ];
+  extraRight =
+    (builtins.head cfgExtraWidget.itera.programs.dankMaterialShell.settings.barConfigs).rightWidgets;
+
   layoutChooser = cfg.itera.programs.dankMaterialShell.plugins.layoutChooser;
 
   # The rendered geoclue config. Read the text (not just the option) so the
@@ -485,6 +492,8 @@ let
       hasPkgInfix "itera-update-check" cfg.environment.systemPackages;
     # Registering only installs the plugin — a dank-bar widget renders solely
     # when its id appears in a bar config's widget list.
+    "host bar widget is added, not replacing itera's" =
+      builtins.head extraRight == "hostWidget" && builtins.elem "iteraUpdate" extraRight;
     "default bar places iteraUpdate widget" = builtins.elem "iteraUpdate" (builtins.head barConfigs)
     .rightWidgets;
     # `lockedRev` is the whole local half of the comparison. It must always be a

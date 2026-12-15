@@ -110,6 +110,19 @@ in
       '';
     };
 
+    bar = lib.genAttrs [ "leftWidgets" "centerWidgets" "rightWidgets" ] (
+      side:
+      mkOption {
+        type = lib.types.listOf lib.types.anything;
+        description = ''
+          Widgets in the ${side} section of itera's default dank bar: widget ids,
+          or attribute sets for widgets with settings. Definitions are merged, so
+          a host adds to itera's list (`lib.mkBefore`/`lib.mkAfter` to place
+          them) and `lib.mkForce` replaces it.
+        '';
+      }
+    );
+
     greeter = {
       enable = mkOption {
         type = bool;
@@ -162,6 +175,64 @@ in
 
   config = mkIf (config.itera.enable && cfg.enable) (mkMerge [
     {
+      # itera's widgets, as plain (not mkDefault) definitions: a consumer's
+      # definitions of these list options are ADDED to them (lib.mkBefore /
+      # lib.mkAfter for placement), and lib.mkForce replaces a whole list. Plugins
+      # that are off leave a harmless dangling id — DMS finds no component and skips it.
+      itera.desktop.dankMaterialShell.bar = {
+        leftWidgets = [
+          "launcherButton"
+          "workspaceSwitcher"
+          # DMS's built-in mango layout indicator; click to pick a layout.
+          "layout"
+          "focusedWindow"
+        ];
+        centerWidgets = [
+          "music"
+          "clock"
+          "weather"
+          # The TUIOS widget (Inbox and agents), centred to be noticed.
+          "tuiosInbox"
+        ];
+        rightWidgets = [
+          "systemTray"
+          "privacyIndicator"
+          "idleInhibitor"
+          "clipboard"
+          # DMS 49 merged the cpuUsage/memUsage widgets into `sysmon`; this is
+          # the shape its own v48→v49 migration writes for them.
+          {
+            id = "sysmon";
+            enabled = true;
+            popout = "processes";
+            metrics = [
+              {
+                device = "cpu";
+                vals = [ "usage" ];
+              }
+            ];
+          }
+          {
+            id = "sysmon";
+            enabled = true;
+            popout = "processes";
+            metrics = [
+              {
+                device = "memory";
+                vals = [ "used" ];
+              }
+            ];
+          }
+          "ipIndicator"
+          "iteraUpdate"
+          # The vLLM toggle (itera.ai.vllm); a dangling id when vLLM is off.
+          "iteraVllm"
+          "notificationButton"
+          "battery"
+          "controlCenterButton"
+        ];
+      };
+
       itera = {
         # The shell needs a compositor — pull mango in.
         desktop.mango.enable = mkDefault true;
@@ -193,18 +264,12 @@ in
           };
 
           # Enabling a plugin only REGISTERS it — a dank-bar widget renders only
-          # when its id appears in a bar config's widget list. itera's keys
-          # live in the read-only config.d/00-itera.json drop-in, which wins over
-          # DMS's own settings.json (a GUI edit to one lasts until DMS restarts),
-          # so the bar layout must be declared here too. Ship
-          # DMS's default bar (schema matches the pinned `configVersion`) with
-          # `ipIndicator` and `iteraUpdate` (the update-indicator battery,
-          # modules/nixos/desktop/update-indicator.nix) added to the right
-          # widgets and `tuiosInbox` (the tuios battery,
-          # modules/nixos/desktop/tuios.nix) to the center ones. mkDefault so a consumer replaces the whole bar via
-          # `itera.programs.dankMaterialShell.settings.barConfigs`. (Disabling the
-          # plugin leaves a harmless dangling id here — DMS finds no component and
-          # skips it.)
+          # when its id appears in a bar config's widget list. itera's keys live in
+          # the read-only config.d/00-itera.json drop-in, which wins over DMS's own
+          # settings.json, so the bar layout is declared here: DMS's default bar
+          # (schema matches the pinned `configVersion`) with the widget lists from
+          # `itera.desktop.dankMaterialShell.bar.*`. mkDefault so a consumer can still
+          # replace the whole bar via `itera.programs.dankMaterialShell.settings.barConfigs`.
           settings.barConfigs = mkDefault [
             {
               id = "default";
@@ -213,57 +278,7 @@ in
               position = 0;
               screenPreferences = [ "all" ];
               showOnLastDisplay = true;
-              leftWidgets = [
-                "launcherButton"
-                "workspaceSwitcher"
-                # DMS's built-in mango layout indicator; click to pick a layout.
-                "layout"
-                "focusedWindow"
-              ];
-              centerWidgets = [
-                "music"
-                "clock"
-                "weather"
-                # The TUIOS widget (Inbox and agents), centred to be noticed.
-                "tuiosInbox"
-              ];
-              rightWidgets = [
-                "systemTray"
-                "privacyIndicator"
-                "idleInhibitor"
-                "clipboard"
-                # DMS 49 merged the cpuUsage/memUsage widgets into `sysmon`; this is
-                # the shape its own v48→v49 migration writes for them.
-                {
-                  id = "sysmon";
-                  enabled = true;
-                  popout = "processes";
-                  metrics = [
-                    {
-                      device = "cpu";
-                      vals = [ "usage" ];
-                    }
-                  ];
-                }
-                {
-                  id = "sysmon";
-                  enabled = true;
-                  popout = "processes";
-                  metrics = [
-                    {
-                      device = "memory";
-                      vals = [ "used" ];
-                    }
-                  ];
-                }
-                "ipIndicator"
-                "iteraUpdate"
-                # The vLLM toggle (itera.ai.vllm); a dangling id when vLLM is off.
-                "iteraVllm"
-                "notificationButton"
-                "battery"
-                "controlCenterButton"
-              ];
+              inherit (cfg.bar) leftWidgets centerWidgets rightWidgets;
             }
           ];
         };
