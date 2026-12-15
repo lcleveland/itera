@@ -3,10 +3,11 @@
 // vLLM runs on demand (modules/nixos/services/ai.nix): one `vllm@<model>` unit at a
 // time, never at boot, because it claims most of the GPU. This widget is a thin
 // face on the `itera-vllm` helper baked into plugin_settings.json:
-//   status            {model, state, port, models, downloads}
+//   status            {model, state, port, models, downloads, sizes}
 //   search QUERY      {results: [{id, downloads, bytes}]} from Hugging Face
 //   download ID       starts vllm-download@ID (root, via the polkit rule)
 //   cancel ID         stops it
+//   delete ID         stops it (and the server, if serving it) and removes it
 //   start ID / stop   drive vllm@ID
 // Settings are one-way (store symlink), so every knob is an `itera.ai.vllm.*` option.
 import QtQuick
@@ -28,6 +29,8 @@ PluginComponent {
     property var models: []
     // [{id, state: activating|active|failed, bytes}]
     property var downloads: []
+    // {id: bytes on disk} for downloaded models.
+    property var sizes: ({})
     property string error: ""
 
     property var results: []
@@ -128,6 +131,7 @@ PluginComponent {
             root.model = data.model ?? "";
             root.models = data.models ?? [];
             root.downloads = data.downloads ?? [];
+            root.sizes = data.sizes ?? {};
         }
     }
 
@@ -198,7 +202,8 @@ PluginComponent {
         }
     }
 
-    // One clickable list row: an icon, a title, and a right-aligned detail.
+    // One clickable list row: an icon, a title, a right-aligned detail and, when
+    // `deletable`, a trash button that needs a second click within 4 s.
     component ModelRow: StyledRect {
         id: rowRect
 
@@ -208,7 +213,10 @@ PluginComponent {
         property string detail: ""
         property bool highlighted: false
         property bool clickable: true
+        property bool deletable: false
+        property bool armed: false
         signal clicked
+        signal deleteRequested
 
         width: parent ? parent.width : 0
         height: 36
@@ -228,14 +236,27 @@ PluginComponent {
             color: rowRect.iconColor
         }
 
-        StyledText {
-            id: rowDetail
+        DankIcon {
+            id: trashIcon
 
             anchors.right: parent.right
             anchors.rightMargin: Theme.spacingS
             anchors.verticalCenter: parent.verticalCenter
-            text: rowRect.detail
-            color: Theme.surfaceVariantText
+            visible: rowRect.deletable
+            width: visible ? implicitWidth : 0
+            name: "delete"
+            size: Theme.iconSizeSmall
+            color: (rowRect.armed || trashArea.containsMouse) ? Theme.error : Theme.surfaceVariantText
+        }
+
+        StyledText {
+            id: rowDetail
+
+            anchors.right: trashIcon.left
+            anchors.rightMargin: Theme.spacingS
+            anchors.verticalCenter: parent.verticalCenter
+            text: rowRect.armed ? "click again to delete" : rowRect.detail
+            color: rowRect.armed ? Theme.error : Theme.surfaceVariantText
             font.pixelSize: Theme.fontSizeSmall
         }
 
@@ -258,6 +279,31 @@ PluginComponent {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: rowRect.clicked()
+        }
+
+        // Declared after rowArea so it sits on top and wins clicks on the icon.
+        MouseArea {
+            id: trashArea
+
+            anchors.fill: trashIcon
+            anchors.margins: -Theme.spacingXS
+            enabled: rowRect.deletable
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                if (rowRect.armed) {
+                    rowRect.armed = false;
+                    rowRect.deleteRequested();
+                } else {
+                    rowRect.armed = true;
+                }
+            }
+        }
+
+        Timer {
+            running: rowRect.armed
+            interval: 4000
+            onTriggered: rowRect.armed = false
         }
     }
 
@@ -327,6 +373,8 @@ PluginComponent {
                             detail: failed ? "download failed · retry" : (root.formatBytes(modelData.bytes) || "starting…") + " · cancel"
                             // Click to retry a failed download, or cancel a running one.
                             onClicked: root.act([failed ? "download" : "cancel", modelData.id])
+                            deletable: failed
+                            onDeleteRequested: root.act(["delete", modelData.id])
                         }
                     }
 
@@ -342,6 +390,9 @@ PluginComponent {
                             highlighted: current
                             // Click the running model to stop it, any other to switch.
                             onClicked: root.act(current ? ["stop"] : ["start", modelData])
+                            detail: root.formatBytes(root.sizes[modelData] ?? 0)
+                            deletable: true
+                            onDeleteRequested: root.act(["delete", modelData])
                         }
                     }
 

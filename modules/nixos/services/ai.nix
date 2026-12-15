@@ -97,6 +97,15 @@ let
 
   # vllm-download@.service: fetch a model into the same cache the container reads
   # (HF_HOME/hub), skipping formats vLLM never loads.
+  # vllm-delete@.service: remove a model from that cache. The id check above keeps
+  # the path inside hub/ (no `..`, no `/` beyond the one org/name separator).
+  vllmDelete = pkgs.writeShellApplication {
+    name = "itera-vllm-delete";
+    text = checkId + ''
+      rm -rf -- "${vllmStateDir}/hub/models--''${id//\//--}"
+    '';
+  };
+
   vllmDownload = pkgs.writeShellApplication {
     name = "itera-vllm-download";
     runtimeInputs = [ pkgs.python3Packages.huggingface-hub ];
@@ -123,7 +132,7 @@ let
     ];
     text = ''
       configured=${lib.escapeShellArg (builtins.toJSON cfg.vllm.models)}
-      usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | cancel ORG/NAME | start ORG/NAME | stop]"
+      usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | cancel ORG/NAME | delete ORG/NAME | start ORG/NAME | stop]"
       case ''${1:-status} in
         start)
           id=''${2:?$usage}
@@ -140,6 +149,14 @@ let
           unit="vllm-download@$(systemd-escape "$id").service"
           systemctl reset-failed "$unit" 2>/dev/null || true
           systemctl start --no-block "$unit"
+          ;;
+        delete)
+          id=''${2:?$usage}
+          inst=$(systemd-escape "$id")
+          # Never delete under a running download or server.
+          systemctl stop "vllm-download@$inst.service" "vllm@$inst.service"
+          systemctl reset-failed "vllm-download@$inst.service" 2>/dev/null || true
+          systemctl start "vllm-delete@$inst.service"
           ;;
         cancel)
           id=''${2:?$usage}
@@ -192,10 +209,16 @@ let
           # minus what is still downloading.
           cached=$(find ${vllmStateDir}/hub -maxdepth 1 -name 'models--*' -printf '%f\n' 2>/dev/null \
             | sed 's/^models--//; s/--/\//' || true)
+          sizes='{}'
+          while read -r c; do
+            [ -n "$c" ] || continue
+            b=$(du -sb "${vllmStateDir}/hub/models--''${c//\//--}" 2>/dev/null | cut -f1) || b=0
+            sizes=$(jq -c --arg id "$c" --argjson b "''${b:-0}" '. + { ($id): $b }' <<<"$sizes")
+          done <<<"$cached"
           jq -n --arg model "$model" --arg state "$state" --argjson port ${vllmPort} \
-            --argjson configured "$configured" --arg cached "$cached" --argjson downloads "$downloads" \
+            --argjson configured "$configured" --arg cached "$cached" --argjson downloads "$downloads" --argjson sizes "$sizes" \
             '($downloads | map(.id)) as $busy
-             | { $model, $state, $port, $downloads,
+             | { $model, $state, $port, $downloads, $sizes,
                  models: ($configured + [($cached | split("\n"))[] | select(. != "")
                           | select(. as $c | ($configured | index($c) | not) and ($busy | index($c) | not))]) }'
           ;;
@@ -330,38 +353,49 @@ in
       virtualisation.podman.enable = mkDefault true;
       environment.systemPackages = [ vllmTool ];
 
-      systemd.services."vllm@" = {
-        description = "vLLM serving %I";
-        after = [ "network-online.target" ];
-        wants = [ "network-online.target" ];
-        serviceConfig = {
-          Type = "exec";
-          StateDirectory = "vllm";
-          # %I: the unescaped instance, i.e. the HF id.
-          ExecStart = "${lib.getExe vllmServe} %I";
-          ExecStopPost = "${podman} rm -f --ignore vllm";
-          TimeoutStopSec = 60;
+      systemd.services = {
+        "vllm@" = {
+          description = "vLLM serving %I";
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          serviceConfig = {
+            Type = "exec";
+            StateDirectory = "vllm";
+            # %I: the unescaped instance, i.e. the HF id.
+            ExecStart = "${lib.getExe vllmServe} %I";
+            ExecStopPost = "${podman} rm -f --ignore vllm";
+            TimeoutStopSec = 60;
+          };
+        };
+
+        "vllm-download@" = {
+          description = "Download %I for vLLM";
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          serviceConfig = {
+            Type = "exec";
+            StateDirectory = "vllm";
+            ExecStart = "${lib.getExe vllmDownload} %I";
+          };
+        };
+
+        "vllm-delete@" = {
+          description = "Delete %I from the vLLM cache";
+          serviceConfig = {
+            Type = "oneshot";
+            StateDirectory = "vllm";
+            ExecStart = "${lib.getExe vllmDelete} %I";
+          };
         };
       };
 
-      systemd.services."vllm-download@" = {
-        description = "Download %I for vLLM";
-        after = [ "network-online.target" ];
-        wants = [ "network-online.target" ];
-        serviceConfig = {
-          Type = "exec";
-          StateDirectory = "vllm";
-          ExecStart = "${lib.getExe vllmDownload} %I";
-        };
-      };
-
-      # Passwordless start/stop of vllm@* and vllm-download@* for wheel: the widget. The
-      # instance is validated in itera-vllm-serve before it reaches vLLM.
+      # Passwordless start/stop of vllm@*, vllm-download@* and vllm-delete@* for wheel: the widget. The
+      # instance is validated in each unit's script before it is used.
       security.polkit.enable = mkDefault true;
       security.polkit.extraConfig = ''
         polkit.addRule(function (action, subject) {
           if (action.id == "org.freedesktop.systemd1.manage-units" &&
-              /^vllm(-download)?@.*\.service$/.test(action.lookup("unit") || "") &&
+              /^vllm(-download|-delete)?@.*\.service$/.test(action.lookup("unit") || "") &&
               ["start", "stop", "restart", "reset-failed"].indexOf(action.lookup("verb")) >= 0 &&
               subject.isInGroup("wheel")) {
             return polkit.Result.YES;

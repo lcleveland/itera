@@ -137,8 +137,9 @@ let
     "vllm enables podman" = vllm.virtualisation.podman.enable;
     "vllm helper on PATH" = hasPkgName "itera-vllm" vllm.environment.systemPackages;
     "vllm adds the download unit" = vllm.systemd.services ? "vllm-download@";
-    "vllm polkit rule covers serve and download" =
-      lib.hasInfix "vllm(-download)?@" vllm.security.polkit.extraConfig;
+    "vllm polkit rule covers serve, download and delete" =
+      lib.hasInfix "vllm(-download|-delete)?@" vllm.security.polkit.extraConfig;
+    "vllm adds the delete unit" = vllm.systemd.services ? "vllm-delete@";
     "vllm asserts a GPU" = lib.any (lib.hasInfix "itera.ai.vllm needs") (failedAssertions vllmNoGpu);
     "vllm with GPU passes its assertion" =
       !(lib.any (lib.hasInfix "itera.ai.vllm") (failedAssertions vllm));
