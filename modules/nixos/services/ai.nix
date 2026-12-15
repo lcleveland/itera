@@ -186,15 +186,34 @@ let
           ;;
         search)
           q=''${2:?$usage}
-          # Text-generation repos, most downloaded first, that ship safetensors
-          # weights (what vLLM loads) and are not Apple-only MLX builds. GGUF and
-          # custom formats (e.g. .ninfer) have no safetensors and drop out.
+          # Chat models, most downloaded first: text-generation, plus the
+          # multimodal image-text-to-text that vLLM also serves (e.g. Qwen4). Only
+          # repos with safetensors weights (what vLLM loads) that are not
+          # Apple-only MLX builds (not always tagged, so the name counts too); GGUF
+          # and custom formats have no safetensors.
+          # Filtered here, not by the API, so fetch 100: GGUF repos crowd the top.
+          # safetensors.parameters counts parameters per dtype, and HF counts packed
+          # 4-bit weights (AWQ/GPTQ in I32, NVFP4 in U8) as logical parameters, so
+          # those are half a byte each.
+          # shortcut: 8-bit packed into I32 (rare GPTQ-8) shows at half its size; fetch
+          # each repo's file sizes if that matters.
           curl -fsS -m 15 -G https://huggingface.co/api/models \
-            --data-urlencode "search=$q" \
-            -d filter=text-generation -d sort=downloads -d limit=40 \
-            -d 'expand[]=downloads' -d 'expand[]=safetensors' -d 'expand[]=tags' \
-            | jq -c '{ results: [.[] | select(.safetensors != null and ((.tags // []) | index("mlx") | not))
-                         | { id, downloads, bytes: (.safetensors.total // 0) }][:15] }'
+            --data-urlencode "search=$q" -d sort=downloads -d limit=100 \
+            -d 'expand[]=downloads' -d 'expand[]=safetensors' -d 'expand[]=tags' -d 'expand[]=pipeline_tag' \
+            | jq -c '
+                def width: if test("^(F64|I64|U64)$") then 8
+                  elif . == "F32" then 4
+                  elif test("^(I32|U32|U8)$") then 0.5
+                  elif test("^(F8|I8)") then 1
+                  else 2 end;
+                { results: [.[]
+                  | select(.safetensors != null
+                      and (.pipeline_tag == "text-generation" or .pipeline_tag == "image-text-to-text")
+                      and ((.tags // []) | index("mlx") | not)
+                      and (.id | test("mlx"; "i") | not))
+                  | { id, downloads,
+                      bytes: ((.safetensors.parameters // {}) | to_entries | map(.value * (.key | width)) | add // 0) }
+                ][:15] }'
           ;;
         status)
           unit="" state=inactive
