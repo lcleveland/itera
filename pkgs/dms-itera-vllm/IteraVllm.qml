@@ -23,7 +23,7 @@ PluginComponent {
     readonly property string command: pluginData.command ?? ""
     readonly property int port: pluginData.port ?? 8000
 
-    // inactive | loading | ready | failed | deactivating
+    // inactive | pulling | loading | ready | failed | deactivating
     property string vllmState: "inactive"
     property string model: ""
     property var models: []
@@ -37,7 +37,7 @@ PluginComponent {
     property bool searching: false
     property string searchError: ""
 
-    readonly property bool running: vllmState === "loading" || vllmState === "ready" || vllmState === "deactivating"
+    readonly property bool running: ["pulling", "loading", "ready", "deactivating"].indexOf(vllmState) >= 0
     readonly property bool downloading: downloads.some(d => d.state !== "failed")
 
     readonly property color statusColor: {
@@ -56,6 +56,8 @@ PluginComponent {
         switch (vllmState) {
         case "ready":
             return "Serving " + model + " on 127.0.0.1:" + port;
+        case "pulling":
+            return "Pulling the vLLM image (first start, ~10 GB)…";
         case "loading":
             return "Loading " + model + "…";
         case "deactivating":
@@ -84,10 +86,22 @@ PluginComponent {
         return downloads.find(d => d.id === id);
     }
 
+    // A refresh asked for mid-run is queued, not dropped, so a click's result
+    // never waits a whole poll interval.
+    property bool refreshPending: false
+
     function refresh() {
-        if (command !== "" && !statusProcess.running)
+        if (command === "")
+            return;
+        if (statusProcess.running)
+            refreshPending = true;
+        else
             statusProcess.running = true;
     }
+
+    // Read fresh state the moment the popout opens.
+    onInteractionActiveChanged: if (interactionActive)
+        refresh()
 
     // One Process per job and per instance (see IteraUpdate.qml: DankBar makes one
     // copy per bar, and the shared Proc helper would collapse them).
@@ -118,6 +132,10 @@ PluginComponent {
         }
 
         onExited: exitCode => {
+            if (root.refreshPending) {
+                root.refreshPending = false;
+                Qt.callLater(root.refresh);
+            }
             let data = null;
             try {
                 data = JSON.parse(statusOutput.text);
@@ -171,9 +189,9 @@ PluginComponent {
         }
     }
 
-    // Fast while something is changing, slow otherwise.
+    // Fast while the popout is open or something is changing, slow otherwise.
     Timer {
-        interval: (root.vllmState === "loading" || root.vllmState === "deactivating" || root.downloading) ? 3000 : 15000
+        interval: (root.interactionActive || root.downloading || ["pulling", "loading", "deactivating"].indexOf(root.vllmState) >= 0) ? 2000 : 15000
         repeat: true
         running: root.command !== ""
         triggeredOnStart: true
@@ -187,7 +205,7 @@ PluginComponent {
     popoutHeight: Math.min(720, 230 + listRows * 44 + shownResults * 44 + (searchError !== "" ? 24 : 0))
 
     horizontalBarPill: Component {
-        DankIcon {
+        DIcon {
             name: root.downloading ? "downloading" : "neurology"
             size: root.iconSize
             color: root.statusColor
@@ -195,7 +213,7 @@ PluginComponent {
     }
 
     verticalBarPill: Component {
-        DankIcon {
+        DIcon {
             name: root.downloading ? "downloading" : "neurology"
             size: root.iconSize
             color: root.statusColor
@@ -225,7 +243,7 @@ PluginComponent {
         border.color: highlighted ? root.statusColor : "transparent"
         border.width: highlighted ? 1 : 0
 
-        DankIcon {
+        DIcon {
             id: rowIcon
 
             anchors.left: parent.left
@@ -236,7 +254,7 @@ PluginComponent {
             color: rowRect.iconColor
         }
 
-        DankIcon {
+        DIcon {
             id: trashIcon
 
             anchors.right: parent.right
@@ -329,7 +347,7 @@ PluginComponent {
                         color: stopArea.containsMouse ? Theme.surfaceContainerHigh : "transparent"
                         anchors.verticalCenter: parent.verticalCenter
 
-                        DankIcon {
+                        DIcon {
                             anchors.centerIn: parent
                             name: "stop_circle"
                             size: Theme.iconSizeSmall

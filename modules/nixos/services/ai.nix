@@ -95,17 +95,21 @@ let
     '';
   };
 
-  # vllm-download@.service: fetch a model into the same cache the container reads
-  # (HF_HOME/hub), skipping formats vLLM never loads.
-  # vllm-delete@.service: remove a model from that cache. The id check above keeps
-  # the path inside hub/ (no `..`, no `/` beyond the one org/name separator).
+  # vllm-delete@.service: remove a model from that cache. huggingface-hub keeps
+  # big files once in the shared hub/blobs/ and links models to them, so only
+  # `hf cache rm` frees the space; the rm catches a partial download it skips. The
+  # id check above keeps that path inside hub/.
   vllmDelete = pkgs.writeShellApplication {
     name = "itera-vllm-delete";
+    runtimeInputs = [ pkgs.python3Packages.huggingface-hub ];
     text = checkId + ''
+      HF_HOME=${vllmStateDir} hf cache rm "model/$id" --yes || true
       rm -rf -- "${vllmStateDir}/hub/models--''${id//\//--}"
     '';
   };
 
+  # vllm-download@.service: fetch a model into the same cache the container reads
+  # (HF_HOME/hub), skipping formats vLLM never loads.
   vllmDownload = pkgs.writeShellApplication {
     name = "itera-vllm-download";
     runtimeInputs = [ pkgs.python3Packages.huggingface-hub ];
@@ -128,9 +132,17 @@ let
       pkgs.jq
       pkgs.findutils
       pkgs.gnused
+      pkgs.gawk
       pkgs.coreutils
     ];
     text = ''
+      # Bytes a model holds: its own files (incl. *.incomplete partials) plus the
+      # shared hub/blobs/ files its links resolve to, each counted once.
+      model_bytes() {
+        find "${vllmStateDir}/hub/models--''${1//\//--}" \( -type f -o -type l \) -print0 2>/dev/null \
+          | xargs -0r readlink -fz -- | sort -zu | xargs -0r stat -c %s -- 2>/dev/null \
+          | awk '{ s += $1 } END { print s + 0 }'
+      }
       configured=${lib.escapeShellArg (builtins.toJSON cfg.vllm.models)}
       usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | cancel ORG/NAME | delete ORG/NAME | start ORG/NAME | stop]"
       case ''${1:-status} in
@@ -143,6 +155,8 @@ let
           ;;
         stop)
           systemctl stop 'vllm@*.service'
+          # podman exits non-zero when stopped; a stop you asked for is not a failure.
+          systemctl reset-failed 'vllm@*.service' || true
           ;;
         download)
           id=''${2:?$usage}
@@ -155,7 +169,7 @@ let
           inst=$(systemd-escape "$id")
           # Never delete under a running download or server.
           systemctl stop "vllm-download@$inst.service" "vllm@$inst.service"
-          systemctl reset-failed "vllm-download@$inst.service" 2>/dev/null || true
+          systemctl reset-failed "vllm-download@$inst.service" "vllm@$inst.service" 2>/dev/null || true
           systemctl start "vllm-delete@$inst.service"
           ;;
         cancel)
@@ -184,8 +198,11 @@ let
           model=""
           if [ -n "$unit" ]; then
             model=$(systemd-escape --unescape --instance "$unit")
-            # `active` only means the container runs; it serves once /health answers.
-            if [ "$state" = active ] || [ "$state" = activating ]; then
+            # `activating` is ExecStartPre pulling the image; `active` means the
+            # container runs, and it serves once /health answers.
+            if [ "$state" = activating ]; then
+              state=pulling
+            elif [ "$state" = active ]; then
               if curl -sf -m 2 http://127.0.0.1:${vllmPort}/health >/dev/null; then
                 state=ready
               else
@@ -199,9 +216,7 @@ let
           while read -r u _ active _; do
             [ "$active" = inactive ] && continue
             id=$(systemd-escape --unescape --instance "$u")
-            dir=${vllmStateDir}/hub/models--''${id//\//--}
-            # Not -L: snapshots/ symlinks into blobs/ would count every file twice.
-            bytes=$(du -sb "$dir" 2>/dev/null | cut -f1) || bytes=0
+            bytes=$(model_bytes "$id")
             downloads=$(jq -c --arg id "$id" --arg state "$active" --argjson bytes "''${bytes:-0}" \
               '. + [{ $id, $state, $bytes }]' <<<"$downloads")
           done < <(systemctl list-units 'vllm-download@*.service' --all --plain --no-legend --no-pager)
@@ -212,7 +227,7 @@ let
           sizes='{}'
           while read -r c; do
             [ -n "$c" ] || continue
-            b=$(du -sb "${vllmStateDir}/hub/models--''${c//\//--}" 2>/dev/null | cut -f1) || b=0
+            b=$(model_bytes "$c")
             sizes=$(jq -c --arg id "$c" --argjson b "''${b:-0}" '. + { ($id): $b }' <<<"$sizes")
           done <<<"$cached"
           jq -n --arg model "$model" --arg state "$state" --argjson port ${vllmPort} \
@@ -361,6 +376,12 @@ in
           serviceConfig = {
             Type = "exec";
             StateDirectory = "vllm";
+            # The first start pulls a ~10 GB image. Doing it here keeps the unit
+            # `activating` meanwhile, so status can say "pulling".
+            ExecStartPre = "${pkgs.writeShellScript "itera-vllm-pull" ''
+              ${podman} image exists ${lib.escapeShellArg cfg.vllm.image} || ${podman} pull ${lib.escapeShellArg cfg.vllm.image}
+            ''}";
+            TimeoutStartSec = "infinity";
             # %I: the unescaped instance, i.e. the HF id.
             ExecStart = "${lib.getExe vllmServe} %I";
             ExecStopPost = "${podman} rm -f --ignore vllm";
