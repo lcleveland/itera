@@ -153,7 +153,7 @@ let
         done < <(systemctl list-units "$1" --all --plain --no-legend --no-pager)
       }
       configured=${lib.escapeShellArg (builtins.toJSON cfg.vllm.models)}
-      usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | cancel ORG/NAME | delete ORG/NAME | start ORG/NAME | stop]"
+      usage="usage: itera-vllm [status | search QUERY [--all] | download ORG/NAME | cancel ORG/NAME | delete ORG/NAME | start ORG/NAME | stop]"
       case ''${1:-status} in
         start)
           id=''${2:?$usage}
@@ -186,6 +186,14 @@ let
           ;;
         search)
           q=''${2:?$usage}
+          # Only models whose weights fit the GPU, unless --all. Read from the
+          # driver each time (largest single GPU, MiB), never configured. Fit =
+          # weights <= 80% of it: vLLM claims 90% by default and the KV cache needs
+          # the rest. 0 (no GPU found) disables the filter.
+          vram=$(${config.hardware.nvidia.package.bin}/bin/nvidia-smi --query-gpu=memory.total \
+            --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1) || true
+          budget=$(( ''${vram:-0} * 1048576 * 8 / 10 ))
+          [ "''${3:-}" = --all ] && budget=0
           # Chat models, most downloaded first: text-generation, plus the
           # multimodal image-text-to-text that vLLM also serves (e.g. Qwen4). Only
           # repos with safetensors weights (what vLLM loads) that are not
@@ -200,7 +208,7 @@ let
           curl -fsS -m 15 -G https://huggingface.co/api/models \
             --data-urlencode "search=$q" -d sort=downloads -d limit=100 \
             -d 'expand[]=downloads' -d 'expand[]=safetensors' -d 'expand[]=tags' -d 'expand[]=pipeline_tag' \
-            | jq -c '
+            | jq -c --argjson vram "''${vram:-0}" --argjson budget "$budget" '
                 def width: if test("^(F64|I64|U64)$") then 8
                   elif . == "F32" then 4
                   elif test("^(I32|U32|U8)$") then 0.5
@@ -213,7 +221,8 @@ let
                       and (.id | test("mlx"; "i") | not))
                   | { id, downloads,
                       bytes: ((.safetensors.parameters // {}) | to_entries | map(.value * (.key | width)) | add // 0) }
-                ][:15] }'
+                  | select($budget == 0 or .bytes <= $budget)
+                ][:15], vramBytes: ($vram * 1048576), budgetBytes: $budget }'
           ;;
         status)
           unit="" state=inactive

@@ -35,6 +35,11 @@ PluginComponent {
 
     property var results: []
     property bool searching: false
+    // Hide models whose weights do not fit the GPU (detected by the helper).
+    property bool fitOnly: true
+    property double vramBytes: 0
+    property double budgetBytes: 0
+    property string lastQuery: ""
     property string searchError: ""
 
     readonly property bool running: ["pulling", "loading", "ready", "deactivating"].indexOf(vllmState) >= 0
@@ -116,8 +121,9 @@ PluginComponent {
         query = query.trim();
         if (command === "" || query === "" || searchProcess.running)
             return;
+        lastQuery = query;
         searching = true;
-        searchProcess.command = [command, "search", query];
+        searchProcess.command = [command, "search", query].concat(fitOnly ? [] : ["--all"]);
         searchProcess.running = true;
     }
 
@@ -187,7 +193,11 @@ PluginComponent {
                 data = JSON.parse(searchOutput.text);
             } catch (e) {}
             root.results = data?.results ?? [];
-            root.searchError = data ? (root.results.length === 0 ? "No vLLM-loadable models found." : "") : "Search failed (exit " + exitCode + ").";
+            if (data) {
+                root.vramBytes = data.vramBytes ?? 0;
+                root.budgetBytes = data.budgetBytes ?? 0;
+            }
+            root.searchError = !data ? "Search failed (exit " + exitCode + ")." : root.results.length > 0 ? "" : root.budgetBytes > 0 ? "No vLLM-loadable models fit this GPU. Turn off the filter to see all." : "No vLLM-loadable models found.";
         }
     }
 
@@ -204,7 +214,7 @@ PluginComponent {
     readonly property int listRows: Math.max(1, models.length + downloads.length)
 
     popoutWidth: 460
-    popoutHeight: Math.min(720, 230 + listRows * 44 + shownResults * 44 + (searchError !== "" ? 24 : 0))
+    popoutHeight: Math.min(760, 274 + listRows * 44 + shownResults * 44 + (searchError !== "" ? 24 : 0))
 
     horizontalBarPill: Component {
         DIcon {
@@ -434,6 +444,19 @@ PluginComponent {
                         width: parent.width
                         placeholderText: "Search Hugging Face (e.g. qwen3 awq)"
                         onAccepted: root.search(text)
+                    }
+
+                    ModelRow {
+                        icon: root.fitOnly ? "check_box" : "check_box_outline_blank"
+                        iconColor: root.fitOnly ? Theme.primary : Theme.surfaceVariantText
+                        title: "Only models that fit this GPU"
+                        // GiB, as nvidia-smi reports it; the cap is 80% of it.
+                        detail: root.vramBytes > 0 ? Math.round(root.vramBytes / 1073741824) + " GB" : ""
+                        onClicked: {
+                            root.fitOnly = !root.fitOnly;
+                            if (root.lastQuery !== "")
+                                root.search(root.lastQuery);
+                        }
                     }
 
                     StyledText {
