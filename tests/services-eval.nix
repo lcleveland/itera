@@ -136,7 +136,9 @@ let
     "vllm unit is not wanted at boot" = vllm.systemd.services."vllm@".wantedBy == [ ];
     "vllm enables podman" = vllm.virtualisation.podman.enable;
     "vllm helper on PATH" = hasPkgName "itera-vllm" vllm.environment.systemPackages;
-    "vllm polkit rule" = lib.hasInfix "vllm@" vllm.security.polkit.extraConfig;
+    "vllm adds the download unit" = vllm.systemd.services ? "vllm-download@";
+    "vllm polkit rule covers serve and download" =
+      lib.hasInfix "vllm(-download)?@" vllm.security.polkit.extraConfig;
     "vllm asserts a GPU" = lib.any (lib.hasInfix "itera.ai.vllm needs") (failedAssertions vllmNoGpu);
     "vllm with GPU passes its assertion" =
       !(lib.any (lib.hasInfix "itera.ai.vllm") (failedAssertions vllm));

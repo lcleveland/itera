@@ -2,13 +2,16 @@
 //
 // vLLM runs on demand (modules/nixos/services/ai.nix): one `vllm@<model>` unit at a
 // time, never at boot, because it claims most of the GPU. This widget is a thin
-// face on the `itera-vllm` helper baked into plugin_settings.json: `status` prints
-// one JSON object ({model, state, port, models}), `start ID` / `stop` drive the
-// unit through a polkit rule. Settings are one-way (store symlink), so every knob
-// is an `itera.ai.vllm.*` option.
+// face on the `itera-vllm` helper baked into plugin_settings.json:
+//   status            {model, state, port, models, downloads}
+//   search QUERY      {results: [{id, downloads, bytes}]} from Hugging Face
+//   download ID       starts vllm-download@ID (root, via the polkit rule)
+//   start ID / stop   drive vllm@ID
+// Settings are one-way (store symlink), so every knob is an `itera.ai.vllm.*` option.
 import QtQuick
 import Quickshell.Io
 import qs.Common
+import qs.DCommon.Widgets
 import qs.Modules.Plugins
 import qs.Widgets
 
@@ -22,16 +25,23 @@ PluginComponent {
     property string vllmState: "inactive"
     property string model: ""
     property var models: []
+    // [{id, state: activating|active|failed, bytes}]
+    property var downloads: []
     property string error: ""
 
+    property var results: []
+    property bool searching: false
+    property string searchError: ""
+
     readonly property bool running: vllmState === "loading" || vllmState === "ready" || vllmState === "deactivating"
+    readonly property bool downloading: downloads.some(d => d.state !== "failed")
 
     readonly property color statusColor: {
         if (error !== "" || vllmState === "failed")
             return Theme.error;
         if (vllmState === "ready")
             return Theme.success;
-        if (running)
+        if (running || downloading)
             return Theme.warning;
         return Theme.surfaceVariantText;
     }
@@ -43,7 +53,7 @@ PluginComponent {
         case "ready":
             return "Serving " + model + " on 127.0.0.1:" + port;
         case "loading":
-            return "Loading " + model + "… (first start downloads it)";
+            return "Loading " + model + "…";
         case "deactivating":
             return "Stopping " + model + "…";
         case "failed":
@@ -52,18 +62,45 @@ PluginComponent {
         return "Stopped";
     }
 
+    function formatBytes(b) {
+        if (!b)
+            return "";
+        return b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1e6) + " MB";
+    }
+
+    function formatCount(n) {
+        if (n >= 1e6)
+            return (n / 1e6).toFixed(1) + "M";
+        if (n >= 1e3)
+            return Math.round(n / 1e3) + "k";
+        return String(n);
+    }
+
+    function downloadOf(id) {
+        return downloads.find(d => d.id === id);
+    }
+
     function refresh() {
         if (command !== "" && !statusProcess.running)
             statusProcess.running = true;
     }
 
-    // Start or stop, then re-read status. One Process per instance (see
-    // IteraUpdate.qml: DankBar makes one copy per bar).
+    // One Process per job and per instance (see IteraUpdate.qml: DankBar makes one
+    // copy per bar, and the shared Proc helper would collapse them).
     function act(args) {
         if (command === "" || actionProcess.running)
             return;
         actionProcess.command = [command].concat(args);
         actionProcess.running = true;
+    }
+
+    function search(query) {
+        query = query.trim();
+        if (command === "" || query === "" || searchProcess.running)
+            return;
+        searching = true;
+        searchProcess.command = [command, "search", query];
+        searchProcess.running = true;
     }
 
     Process {
@@ -89,6 +126,7 @@ PluginComponent {
             root.vllmState = data.state ?? "inactive";
             root.model = data.model ?? "";
             root.models = data.models ?? [];
+            root.downloads = data.downloads ?? [];
         }
     }
 
@@ -108,21 +146,44 @@ PluginComponent {
         }
     }
 
-    // Fast while something is starting, slow otherwise.
+    Process {
+        id: searchProcess
+
+        running: false
+
+        stdout: StdioCollector {
+            id: searchOutput
+        }
+
+        onExited: exitCode => {
+            root.searching = false;
+            let data = null;
+            try {
+                data = JSON.parse(searchOutput.text);
+            } catch (e) {}
+            root.results = data?.results ?? [];
+            root.searchError = data ? (root.results.length === 0 ? "No vLLM-loadable models found." : "") : "Search failed (exit " + exitCode + ").";
+        }
+    }
+
+    // Fast while something is changing, slow otherwise.
     Timer {
-        interval: root.vllmState === "loading" || root.vllmState === "deactivating" ? 3000 : 15000
+        interval: (root.vllmState === "loading" || root.vllmState === "deactivating" || root.downloading) ? 3000 : 15000
         repeat: true
         running: root.command !== ""
         triggeredOnStart: true
         onTriggered: root.refresh()
     }
 
-    popoutWidth: 420
-    popoutHeight: Math.min(560, 170 + Math.max(1, root.models.length) * 44)
+    readonly property int shownResults: Math.min(results.length, 8)
+    readonly property int listRows: Math.max(1, models.length + downloads.length)
+
+    popoutWidth: 460
+    popoutHeight: Math.min(720, 230 + listRows * 44 + shownResults * 44 + (searchError !== "" ? 24 : 0))
 
     horizontalBarPill: Component {
         DankIcon {
-            name: "neurology"
+            name: root.downloading ? "downloading" : "neurology"
             size: root.iconSize
             color: root.statusColor
         }
@@ -130,9 +191,72 @@ PluginComponent {
 
     verticalBarPill: Component {
         DankIcon {
-            name: "neurology"
+            name: root.downloading ? "downloading" : "neurology"
             size: root.iconSize
             color: root.statusColor
+        }
+    }
+
+    // One clickable list row: an icon, a title, and a right-aligned detail.
+    component ModelRow: StyledRect {
+        id: rowRect
+
+        property string icon: ""
+        property color iconColor: Theme.surfaceText
+        property string title: ""
+        property string detail: ""
+        property bool highlighted: false
+        property bool clickable: true
+        signal clicked
+
+        width: parent ? parent.width : 0
+        height: 36
+        radius: Theme.cornerRadius
+        color: (clickable && rowArea.containsMouse) ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+        border.color: highlighted ? root.statusColor : "transparent"
+        border.width: highlighted ? 1 : 0
+
+        DankIcon {
+            id: rowIcon
+
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.spacingS
+            anchors.verticalCenter: parent.verticalCenter
+            name: rowRect.icon
+            size: Theme.iconSizeSmall
+            color: rowRect.iconColor
+        }
+
+        StyledText {
+            id: rowDetail
+
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.spacingS
+            anchors.verticalCenter: parent.verticalCenter
+            text: rowRect.detail
+            color: Theme.surfaceVariantText
+            font.pixelSize: Theme.fontSizeSmall
+        }
+
+        StyledText {
+            anchors.left: rowIcon.right
+            anchors.right: rowDetail.left
+            anchors.margins: Theme.spacingS
+            anchors.verticalCenter: parent.verticalCenter
+            text: rowRect.title
+            color: Theme.surfaceText
+            font.pixelSize: Theme.fontSizeSmall
+            elide: Text.ElideMiddle
+        }
+
+        MouseArea {
+            id: rowArea
+
+            anchors.fill: parent
+            enabled: rowRect.clickable
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: rowRect.clicked()
         }
     }
 
@@ -180,61 +304,76 @@ PluginComponent {
                     width: parent.width
                     spacing: Theme.spacingS
 
+                    // ── Local models: in progress downloads, then everything runnable.
                     StyledText {
                         width: parent.width
-                        visible: root.models.length === 0
-                        text: "No models. Add Hugging Face ids to itera.ai.vllm.models."
+                        visible: root.models.length === 0 && root.downloads.length === 0
+                        text: "No models yet. Search Hugging Face below and download one."
                         color: Theme.surfaceVariantText
                         font.pixelSize: Theme.fontSizeSmall
                         wrapMode: Text.WordWrap
                     }
 
                     Repeater {
+                        model: root.downloads
+
+                        ModelRow {
+                            readonly property bool failed: modelData.state === "failed"
+
+                            icon: failed ? "error" : "downloading"
+                            iconColor: failed ? Theme.error : Theme.warning
+                            title: modelData.id
+                            detail: failed ? "download failed · retry" : root.formatBytes(modelData.bytes) || "starting…"
+                            clickable: failed
+                            onClicked: root.act(["download", modelData.id])
+                        }
+                    }
+
+                    Repeater {
                         model: root.models
 
-                        StyledRect {
-                            id: row
-
+                        ModelRow {
                             readonly property bool current: modelData === root.model && root.vllmState !== "inactive"
 
-                            width: parent.width
-                            height: 36
-                            radius: Theme.cornerRadius
-                            color: rowArea.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
-                            border.color: current ? root.statusColor : "transparent"
-                            border.width: current ? 1 : 0
-
-                            DankIcon {
-                                id: rowIcon
-
-                                anchors.left: parent.left
-                                anchors.leftMargin: Theme.spacingS
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: row.current ? "stop" : "play_arrow"
-                                size: Theme.iconSizeSmall
-                                color: row.current ? root.statusColor : Theme.surfaceText
-                            }
-
-                            StyledText {
-                                anchors.left: rowIcon.right
-                                anchors.right: parent.right
-                                anchors.margins: Theme.spacingS
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: modelData
-                                color: Theme.surfaceText
-                                font.pixelSize: Theme.fontSizeSmall
-                                elide: Text.ElideMiddle
-                            }
-
+                            icon: current ? "stop" : "play_arrow"
+                            iconColor: current ? root.statusColor : Theme.surfaceText
+                            title: modelData
+                            highlighted: current
                             // Click the running model to stop it, any other to switch.
-                            MouseArea {
-                                id: rowArea
+                            onClicked: root.act(current ? ["stop"] : ["start", modelData])
+                        }
+                    }
 
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.act(row.current ? ["stop"] : ["start", modelData])
-                            }
+                    // ── Hugging Face search.
+                    DTextField {
+                        id: searchField
+
+                        width: parent.width
+                        placeholderText: "Search Hugging Face (e.g. qwen3 awq)"
+                        onAccepted: root.search(text)
+                    }
+
+                    StyledText {
+                        width: parent.width
+                        visible: root.searching || root.searchError !== ""
+                        text: root.searching ? "Searching…" : root.searchError
+                        color: Theme.surfaceVariantText
+                        font.pixelSize: Theme.fontSizeSmall
+                    }
+
+                    Repeater {
+                        model: root.results.slice(0, 8)
+
+                        ModelRow {
+                            readonly property var dl: root.downloadOf(modelData.id)
+                            readonly property bool have: root.models.indexOf(modelData.id) >= 0
+
+                            icon: have ? "check" : (dl ? "downloading" : "download")
+                            iconColor: have ? Theme.success : (dl ? Theme.warning : Theme.surfaceText)
+                            title: modelData.id
+                            detail: [root.formatBytes(modelData.bytes), "↓" + root.formatCount(modelData.downloads)].filter(s => s !== "").join(" · ")
+                            clickable: !have && !dl
+                            onClicked: root.act(["download", modelData.id])
                         }
                     }
                 }

@@ -27,9 +27,10 @@
 # compiles kernels from source for hours with no cache (and was marked broken until
 # 2026-12). It is a systemd template, `vllm@<escaped HF id>.service`, never started
 # at boot — it claims ~90% of VRAM, so it is started on demand next to ollama. The
-# `itera-vllm` helper (and the `iteraVllm` DMS widget wrapping it) lists
-# `vllm.models` plus whatever is in the download cache and starts/stops one; a
-# polkit rule lets wheel users manage `vllm@*` units without a password. The
+# `itera-vllm` helper (and the `iteraVllm` DMS widget wrapping it) searches
+# Hugging Face, downloads a model (`vllm-download@<id>`), lists `vllm.models` plus
+# the download cache and starts/stops one; a polkit rule lets wheel users manage
+# `vllm@*` and `vllm-download@*` units without a password. The
 # OpenAI-compatible API listens on 127.0.0.1 only. Models are Hugging Face ids, not
 # ollama's store: ollama keeps GGUF only, which vLLM dropped from its core.
 {
@@ -71,17 +72,20 @@ let
   vllmPort = toString cfg.vllm.port;
   podman = lib.getExe config.virtualisation.podman.package;
 
-  # Runs as root from vllm@.service. The instance name reaches vLLM's argv and any
-  # wheel user can pick it through polkit, so it must be a plain `org/name` HF id —
-  # never a flag (`-…`) or a local path.
+  # Both root units take their instance from a wheel user (polkit), and it reaches
+  # vLLM's / hf's argv, so it must be a plain `org/name` HF id — never a flag or path.
+  checkId = ''
+    id=$1
+    if ! [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+      echo "itera-vllm: '$id' is not a Hugging Face model id (org/name)" >&2
+      exit 2
+    fi
+  '';
+
+  # vllm@.service: serve one model.
   vllmServe = pkgs.writeShellApplication {
     name = "itera-vllm-serve";
-    text = ''
-      id=$1
-      if ! [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-        echo "itera-vllm: '$id' is not a Hugging Face model id (org/name)" >&2
-        exit 2
-      fi
+    text = checkId + ''
       exec ${podman} run --rm --replace --name vllm \
         --device nvidia.com/gpu=all --ipc=host \
         -p 127.0.0.1:${vllmPort}:8000 \
@@ -91,8 +95,22 @@ let
     '';
   };
 
-  # The widget's whole interface: `status` prints one JSON object; `start ID` and
-  # `stop` drive the template unit (passwordless for wheel via the polkit rule).
+  # vllm-download@.service: fetch a model into the same cache the container reads
+  # (HF_HOME/hub), skipping formats vLLM never loads.
+  vllmDownload = pkgs.writeShellApplication {
+    name = "itera-vllm-download";
+    runtimeInputs = [ pkgs.python3Packages.huggingface-hub ];
+    text = checkId + ''
+      export HF_HOME=${vllmStateDir}
+      exec hf download "$id" \
+        --exclude '*.gguf' --exclude '*.pth' --exclude 'original/*' \
+        --exclude '*.onnx' --exclude '*.msgpack' --exclude '*.h5'
+    '';
+  };
+
+  # The widget's whole interface. `status` and `search` print one JSON object each;
+  # `start`, `stop` and `download` drive the root units (passwordless for wheel via
+  # the polkit rule).
   vllmTool = pkgs.writeShellApplication {
     name = "itera-vllm";
     runtimeInputs = [
@@ -101,12 +119,14 @@ let
       pkgs.jq
       pkgs.findutils
       pkgs.gnused
+      pkgs.coreutils
     ];
     text = ''
       configured=${lib.escapeShellArg (builtins.toJSON cfg.vllm.models)}
+      usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | start ORG/NAME | stop]"
       case ''${1:-status} in
         start)
-          id=''${2:?usage: itera-vllm start ORG/NAME}
+          id=''${2:?$usage}
           systemctl stop 'vllm@*.service'
           # A failed earlier model would otherwise keep winning `status`.
           systemctl reset-failed 'vllm@*.service' || true
@@ -114,6 +134,23 @@ let
           ;;
         stop)
           systemctl stop 'vllm@*.service'
+          ;;
+        download)
+          id=''${2:?$usage}
+          unit="vllm-download@$(systemd-escape "$id").service"
+          systemctl reset-failed "$unit" 2>/dev/null || true
+          systemctl start --no-block "$unit"
+          ;;
+        search)
+          q=''${2:?$usage}
+          # Text-generation repos, most downloaded first; GGUF and MLX repos are
+          # dropped because vLLM cannot load them.
+          curl -fsS -m 15 -G https://huggingface.co/api/models \
+            --data-urlencode "search=$q" \
+            -d filter=text-generation -d sort=downloads -d limit=40 \
+            -d 'expand[]=downloads' -d 'expand[]=safetensors' -d 'expand[]=tags' \
+            | jq -c '{ results: [.[] | select((.tags // []) | (index("gguf") or index("mlx")) | not)
+                         | { id, downloads, bytes: (.safetensors.total // 0) }][:15] }'
           ;;
         status)
           unit="" state=inactive
@@ -134,16 +171,30 @@ let
               fi
             fi
           fi
-          # Configured models first, then anything already downloaded (hub/models--org--name).
+          # Downloads: running or failed (a finished one is inactive and just
+          # shows up in the cache). bytes = what has landed so far.
+          downloads='[]'
+          while read -r u _ active _; do
+            [ "$active" = inactive ] && continue
+            id=$(systemd-escape --unescape --instance "$u")
+            dir=${vllmStateDir}/hub/models--''${id//\//--}
+            bytes=$(du -sbL "$dir" 2>/dev/null | cut -f1) || bytes=0
+            downloads=$(jq -c --arg id "$id" --arg state "$active" --argjson bytes "''${bytes:-0}" \
+              '. + [{ $id, $state, $bytes }]' <<<"$downloads")
+          done < <(systemctl list-units 'vllm-download@*.service' --all --plain --no-legend --no-pager)
+          # Configured models first, then anything downloaded (hub/models--org--name),
+          # minus what is still downloading.
           cached=$(find ${vllmStateDir}/hub -maxdepth 1 -name 'models--*' -printf '%f\n' 2>/dev/null \
             | sed 's/^models--//; s/--/\//' || true)
           jq -n --arg model "$model" --arg state "$state" --argjson port ${vllmPort} \
-            --argjson configured "$configured" --arg cached "$cached" \
-            '{ $model, $state, $port,
-               models: ($configured + [($cached | split("\n"))[] | select(. != "") | select(. as $c | $configured | index($c) | not)]) }'
+            --argjson configured "$configured" --arg cached "$cached" --argjson downloads "$downloads" \
+            '($downloads | map(.id)) as $busy
+             | { $model, $state, $port, $downloads,
+                 models: ($configured + [($cached | split("\n"))[] | select(. != "")
+                          | select(. as $c | ($configured | index($c) | not) and ($busy | index($c) | not))]) }'
           ;;
         *)
-          echo "usage: itera-vllm [status | start ORG/NAME | stop]" >&2
+          echo "$usage" >&2
           exit 2
           ;;
       esac
@@ -287,13 +338,24 @@ in
         };
       };
 
-      # Passwordless start/stop of vllm@* for wheel: the widget's toggle. The
+      systemd.services."vllm-download@" = {
+        description = "Download %I for vLLM";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        serviceConfig = {
+          Type = "exec";
+          StateDirectory = "vllm";
+          ExecStart = "${lib.getExe vllmDownload} %I";
+        };
+      };
+
+      # Passwordless start/stop of vllm@* and vllm-download@* for wheel: the widget. The
       # instance is validated in itera-vllm-serve before it reaches vLLM.
       security.polkit.enable = mkDefault true;
       security.polkit.extraConfig = ''
         polkit.addRule(function (action, subject) {
           if (action.id == "org.freedesktop.systemd1.manage-units" &&
-              /^vllm@.*\.service$/.test(action.lookup("unit") || "") &&
+              /^vllm(-download)?@.*\.service$/.test(action.lookup("unit") || "") &&
               ["start", "stop", "restart", "reset-failed"].indexOf(action.lookup("verb")) >= 0 &&
               subject.isInGroup("wheel")) {
             return polkit.Result.YES;
