@@ -123,7 +123,7 @@ let
     ];
     text = ''
       configured=${lib.escapeShellArg (builtins.toJSON cfg.vllm.models)}
-      usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | start ORG/NAME | stop]"
+      usage="usage: itera-vllm [status | search QUERY | download ORG/NAME | cancel ORG/NAME | start ORG/NAME | stop]"
       case ''${1:-status} in
         start)
           id=''${2:?$usage}
@@ -141,15 +141,20 @@ let
           systemctl reset-failed "$unit" 2>/dev/null || true
           systemctl start --no-block "$unit"
           ;;
+        cancel)
+          id=''${2:?$usage}
+          systemctl stop "vllm-download@$(systemd-escape "$id").service"
+          ;;
         search)
           q=''${2:?$usage}
-          # Text-generation repos, most downloaded first; GGUF and MLX repos are
-          # dropped because vLLM cannot load them.
+          # Text-generation repos, most downloaded first, that ship safetensors
+          # weights (what vLLM loads) and are not Apple-only MLX builds. GGUF and
+          # custom formats (e.g. .ninfer) have no safetensors and drop out.
           curl -fsS -m 15 -G https://huggingface.co/api/models \
             --data-urlencode "search=$q" \
             -d filter=text-generation -d sort=downloads -d limit=40 \
             -d 'expand[]=downloads' -d 'expand[]=safetensors' -d 'expand[]=tags' \
-            | jq -c '{ results: [.[] | select((.tags // []) | (index("gguf") or index("mlx")) | not)
+            | jq -c '{ results: [.[] | select(.safetensors != null and ((.tags // []) | index("mlx") | not))
                          | { id, downloads, bytes: (.safetensors.total // 0) }][:15] }'
           ;;
         status)
@@ -178,7 +183,8 @@ let
             [ "$active" = inactive ] && continue
             id=$(systemd-escape --unescape --instance "$u")
             dir=${vllmStateDir}/hub/models--''${id//\//--}
-            bytes=$(du -sbL "$dir" 2>/dev/null | cut -f1) || bytes=0
+            # Not -L: snapshots/ symlinks into blobs/ would count every file twice.
+            bytes=$(du -sb "$dir" 2>/dev/null | cut -f1) || bytes=0
             downloads=$(jq -c --arg id "$id" --arg state "$active" --argjson bytes "''${bytes:-0}" \
               '. + [{ $id, $state, $bytes }]' <<<"$downloads")
           done < <(systemctl list-units 'vllm-download@*.service' --all --plain --no-legend --no-pager)

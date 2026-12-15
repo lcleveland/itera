@@ -6,6 +6,7 @@
 //   status            {model, state, port, models, downloads}
 //   search QUERY      {results: [{id, downloads, bytes}]} from Hugging Face
 //   download ID       starts vllm-download@ID (root, via the polkit rule)
+//   cancel ID         stops it
 //   start ID / stop   drive vllm@ID
 // Settings are one-way (store symlink), so every knob is an `itera.ai.vllm.*` option.
 import QtQuick
@@ -323,9 +324,9 @@ PluginComponent {
                             icon: failed ? "error" : "downloading"
                             iconColor: failed ? Theme.error : Theme.warning
                             title: modelData.id
-                            detail: failed ? "download failed · retry" : root.formatBytes(modelData.bytes) || "starting…"
-                            clickable: failed
-                            onClicked: root.act(["download", modelData.id])
+                            detail: failed ? "download failed · retry" : (root.formatBytes(modelData.bytes) || "starting…") + " · cancel"
+                            // Click to retry a failed download, or cancel a running one.
+                            onClicked: root.act([failed ? "download" : "cancel", modelData.id])
                         }
                     }
 
