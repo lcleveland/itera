@@ -81,7 +81,7 @@ let
   chooser = pkgs.writeShellApplication {
     name = "itera-screencast-chooser";
     runtimeInputs = [
-      # Carries the Quickshell runtime embedded (dux-qt-base), so `dms ipc` needs no
+      # Carries the Qt runtime embedded (dux-qt-runtime), so `dms ipc` needs no
       # separate `qs` on PATH.
       dmsPackage
       pkgs.coreutils

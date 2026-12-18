@@ -50,7 +50,7 @@
     # …and that greeter renders DankMaterialShell under the mango compositor.
     # greetd's command is the dank-greeter session wrapper, which puts the
     # compositor on PATH and invokes the dms-greeter binary with `--command mango`
-    # (Quickshell and its UI are embedded in the binary as dux-qt-base, so there is
+    # (Quickshell and its UI are embedded in the binary as dux-qt-runtime, so there is
     # no quickshell or /share/quickshell/dms store path to grep for anymore).
     script_match = re.search(r'command\s*=\s*"([^"]+/bin/dms-greeter-session)"', greetd_config)
     assert script_match is not None, greetd_config

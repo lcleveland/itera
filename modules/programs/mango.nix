@@ -639,6 +639,17 @@ iteraLib.programs.mkCuratedProgram {
         screenshotArea = dmsBind [ ] "Print" "dms screenshot";
         screenshotFull = dmsBind [ "CTRL" ] "Print" "dms screenshot full";
         screenshotWindow = dmsBind [ "ALT" ] "Print" "dms screenshot window";
+        # SHIFT adds drawing to each Print capture above (DMS 2.2); full screen
+        # takes SUPER instead, since bare CTRL+SHIFT binds are off-limits.
+        screenshotDraw = dmsBind [ "SHIFT" ] "Print" "dms screenshot draw";
+        screenshotFullAnnotate = dmsBind [
+          "SUPER"
+          "CTRL"
+        ] "Print" "dms screenshot full --annotate";
+        screenshotWindowAnnotate = dmsBind [
+          "ALT"
+          "SHIFT"
+        ] "Print" "dms screenshot window --annotate";
       };
 
       # Spawn binds gated on their command being configured.
@@ -743,6 +754,9 @@ iteraLib.programs.mkCuratedProgram {
           screenshotArea = "Screenshot: area";
           screenshotFull = "Screenshot: full screen";
           screenshotWindow = "Screenshot: window";
+          screenshotDraw = "Screenshot: area, draw on it";
+          screenshotFullAnnotate = "Screenshot: full screen, draw on it";
+          screenshotWindowAnnotate = "Screenshot: window, draw on it";
           terminal = "Terminal";
           fileBrowser = "File browser";
           browser = "Web browser";
