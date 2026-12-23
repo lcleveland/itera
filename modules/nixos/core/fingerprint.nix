@@ -86,8 +86,8 @@ let
   # Disable fprintAuth on each login-surface service. fprintd's per-service default
   # is `true` (once fprintd is enabled), so these explicit `false`s are what keep
   # fingerprint off the initial login. `login` implies `greetd`: on
-  # nixpkgs-unstable greetd's stack is a substack of `login` (so this toggle is
-  # inert there), but on 26.05 it is built from default rules and would
+  # 26.11 and later greetd's stack is a substack of `login` (so this toggle is
+  # inert there), but before 26.11 it was built from default rules and would
   # otherwise carry pam_fprintd itself.
   loginPamServices = builtins.listToAttrs (
     map

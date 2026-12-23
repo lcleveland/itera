@@ -5,7 +5,7 @@
     # Rolling channel used to build itera itself and as the default for consumers.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Stable channel, kept available so downstream can follow whichever they run.
-    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     flake-parts = {
       url = "github:hercules-ci/flake-parts";

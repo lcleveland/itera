@@ -29,7 +29,7 @@ Or wire itera into an existing flake:
 ```nix
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     hjem.url = "github:feel-co/hjem";
     itera = {
       url = "github:lcleveland/itera";

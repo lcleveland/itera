@@ -507,7 +507,7 @@ let
     # Like fingerprint: the key is explicitly OFF on the initial-login surfaces...
     "security key is disabled at TTY login" = base.security.pam.services.login.u2f.enable == false;
     # ...and off the greeter, whether greetd's stack is a substack of `login`
-    # (nixpkgs-unstable) or built from default rules (26.05).
+    # (26.11 and later) or built from default rules (before 26.11).
     "security key is disabled at the greeter" =
       !lib.hasInfix "pam_u2f" base.security.pam.services.greetd.text;
     "fingerprint is disabled at the greeter" =

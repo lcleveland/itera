@@ -15,7 +15,7 @@ jobs:
       matrix:
         system: [x86_64-linux, aarch64-linux]
         # `stable` re-runs the checks against the channel the template follows
-        # (itera's nixpkgs overridden to it), so a 26.05 regression is caught.
+        # (itera's nixpkgs overridden to it), so a 26.11 regression is caught.
         channel: [unstable, stable]
         exclude:
           - system: aarch64-linux
@@ -62,7 +62,7 @@ jobs:
       - name: Flake check
         run: >-
           nix flake check --print-build-logs --system ${{ matrix.system }}
-          ${{ matrix.channel == 'stable' && '--no-write-lock-file --override-input nixpkgs github:NixOS/nixpkgs/nixos-26.05' || '' }}
+          ${{ matrix.channel == 'stable' && '--no-write-lock-file --override-input nixpkgs github:NixOS/nixpkgs/nixos-26.11' || '' }}
 
   # The single required status check: its name never changes when the matrix
   # does, so branch protection can't drift onto check names that no longer run.

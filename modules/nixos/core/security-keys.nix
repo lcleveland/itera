@@ -83,8 +83,8 @@ let
   # battery. nixpkgs defaults each service's `u2f.enable` to `security.pam.u2f.enable`
   # (true here), so these explicit `false`s are what keep the key off the initial
   # login — otherwise the greeter waits on / cues for a key before accepting the
-  # typed password. `login` implies `greetd`: on nixpkgs-unstable greetd's stack
-  # is a substack of `login` (so this toggle is inert there), but on 26.05 it is
+  # typed password. `login` implies `greetd`: since 26.11 greetd's stack
+  # is a substack of `login` (so this toggle is inert there), but before 26.11 it was
   # built from default rules and would otherwise carry pam_u2f itself.
   loginPamServices = builtins.listToAttrs (
     map
